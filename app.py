@@ -1,23 +1,27 @@
-import streamlit as st
-import pandas as pd
+import re
+import zipfile
 from io import BytesIO
 
-# =========================================
+import pandas as pd
+import streamlit as st
+
+# =========================================================
 # PAGE CONFIG
-# =========================================
+# =========================================================
 
 st.set_page_config(
-    page_title="Excel Maker",
+    page_title="Excel Maker / Cropper",
     page_icon="📘",
     layout="wide"
 )
 
-# =========================================
-# CUSTOM CSS
-# =========================================
+# =========================================================
+# CUSTOM UI
+# =========================================================
 
 st.markdown("""
 <style>
+
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
 
 html, body, [class*="css"] {
@@ -43,66 +47,32 @@ section[data-testid="stSidebar"] * {
     font-weight: 700;
     color: #0B5FA5;
     margin-bottom: 6px;
-    letter-spacing: -0.5px;
 }
 
 .sub-text {
     font-size: 16px;
     color: #5B7A99;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
 }
 
-/* Remove any blank/white block space */
-[data-testid="stVerticalBlockBorderWrapper"] {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-}
-
-/* Form area */
-[data-testid="stForm"] {
-    background: rgba(255, 255, 255, 0.92);
+/* Upload Card */
+.upload-card {
+    background: rgba(255, 255, 255, 0.95);
     padding: 28px;
     border-radius: 22px;
-    box-shadow: 0 10px 30px rgba(15, 76, 129, 0.08);
+    box-shadow: 0px 10px 30px rgba(15, 76, 129, 0.08);
     border: 1px solid rgba(127, 211, 255, 0.35);
-    margin-bottom: 20px;
+    max-width: 780px;
+    margin: auto;
+    margin-bottom: 24px;
 }
 
 /* Inputs */
-.stTextInput input,
-.stNumberInput input {
+.stFileUploader {
     border-radius: 12px !important;
-    border: 1px solid #CDEBFA !important;
-    padding: 10px 12px !important;
-    background-color: #FFFFFF !important;
-}
-
-label {
-    font-weight: 500 !important;
-    color: #0F4C81 !important;
 }
 
 /* Buttons */
-.stButton > button {
-    background: linear-gradient(to right, #7FD3FF, #0B5FA5);
-    color: white;
-    border: none;
-    border-radius: 12px;
-    height: 48px;
-    font-size: 16px;
-    font-weight: 600;
-    width: 100%;
-    transition: 0.25s ease-in-out;
-}
-
-.stButton > button:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 8px 18px rgba(11, 95, 165, 0.18);
-}
-
 .stDownloadButton > button {
     background: linear-gradient(to right, #7FD3FF, #0B5FA5);
     color: white;
@@ -114,131 +84,467 @@ label {
     width: 100%;
 }
 
-/* DataFrame */
+/* Dataframe */
 [data-testid="stDataFrame"] {
     border-radius: 16px;
     overflow: hidden;
     border: 1px solid #D7EEF9;
 }
 
-/* Alerts */
-.stAlert {
-    border-radius: 12px;
-}
-
+/* Divider */
 .hr-line {
     border: none;
     height: 1px;
-    background: linear-gradient(to right, rgba(127, 211, 255, 0), rgba(127, 211, 255, 0.9), rgba(127, 211, 255, 0));
-    margin: 12px 0 22px 0;
+    background: linear-gradient(
+        to right,
+        rgba(127,211,255,0),
+        rgba(127,211,255,0.9),
+        rgba(127,211,255,0)
+    );
+    margin: 14px 0 24px 0;
 }
+
+.center-note {
+    text-align: center;
+    color: #5B7A99;
+    font-size: 14px;
+    margin-top: 10px;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
-# =========================================
+# =========================================================
 # SIDEBAR
-# =========================================
+# =========================================================
 
 with st.sidebar:
     st.markdown("## 📘 Excel Maker")
-    st.markdown("A simple tool to build and download employee Excel files.")
+    st.markdown("Clean extraction for finance-style Excel sheets.")
     st.markdown("---")
-    st.caption("Clean. Fast. Professional.")
+    st.caption("Upload your file in the main area.")
 
-# =========================================
-# TITLE SECTION
-# =========================================
+# =========================================================
+# HEADER
+# =========================================================
 
 st.markdown("""
-<div class="main-title">📘 Excel Maker</div>
-<div class="sub-text">Generate employee payment sheets in a professional Excel format.</div>
+<div class="main-title">
+📘 Excel Maker
+</div>
+
+<div class="sub-text">
+Generate clean employee-wise Excel files from structured or styled finance sheets.
+</div>
 """, unsafe_allow_html=True)
 
 st.markdown('<div class="hr-line"></div>', unsafe_allow_html=True)
 
-# =========================================
-# SESSION STATE
-# =========================================
+# =========================================================
+# HELPERS
+# =========================================================
 
-if "records" not in st.session_state:
-    st.session_state.records = []
+def normalize(value):
 
-# =========================================
-# FORM
-# =========================================
+    if value is None:
+        return ""
 
-with st.form("employee_form"):
+    if isinstance(value, float) and pd.isna(value):
+        return ""
 
-    col1, col2 = st.columns(2)
+    text = str(value).replace("\n", " ").strip()
 
-    with col1:
-        emp_code = st.text_input("Emp Code")
-        emp_name = st.text_input("Emp Name")
-        soundbox_recovery = st.number_input(
-            "Soundbox recovery to be removed",
-            min_value=0.0,
-            format="%.2f"
-        )
+    if text.lower() in ["nan", "none"]:
+        return ""
 
-    with col2:
-        revised_payment = st.number_input(
-            "Revised Payment",
-            min_value=0.0,
-            format="%.2f"
-        )
+    return re.sub(r"\s+", " ", text)
 
-        previous_fnf = st.number_input(
-            "Previous FNF Processed",
-            min_value=0.0,
-            format="%.2f"
-        )
 
-        total_payable = st.number_input(
-            "Total Payable Amount",
-            min_value=0.0,
-            format="%.2f"
-        )
+def is_blank_row(row):
 
-    submitted = st.form_submit_button("➕ Add Employee Record")
+    return all(normalize(cell) == "" for cell in row)
 
-# =========================================
-# SAVE RECORD
-# =========================================
 
-if submitted:
-    if not emp_code or not emp_name:
-        st.error("Please enter both Emp Code and Emp Name.")
-    else:
-        record = {
+def is_number_like(value):
+
+    text = normalize(value).replace(",", "")
+
+    if not text:
+        return False
+
+    if text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+
+    try:
+        float(text)
+        return True
+
+    except:
+        return False
+
+
+def to_number_or_text(value):
+
+    text = normalize(value).replace(",", "")
+
+    if not text:
+        return ""
+
+    if text.startswith("(") and text.endswith(")"):
+        text = "-" + text[1:-1]
+
+    try:
+        number = float(text)
+
+        if number.is_integer():
+            return int(number)
+
+        return number
+
+    except:
+        return normalize(value)
+
+
+def detect_header_positions(row):
+
+    positions = {}
+
+    for idx, cell in enumerate(row):
+
+        text = normalize(cell).lower()
+
+        if not text:
+            continue
+
+        if "emp code" in text:
+            positions["Emp Code"] = idx
+
+        elif "emp name" in text:
+            positions["Emp Name"] = idx
+
+        elif "revised payment" in text:
+            positions["Revised Payment"] = idx
+
+        elif "previous fnf" in text:
+            positions["Previous FNF Processed"] = idx
+
+        elif "total payable" in text:
+            positions["Total Payable Amount"] = idx
+
+        elif any(keyword in text for keyword in [
+            "soundbox",
+            "recovery",
+            "simcard",
+            "attendance",
+            "lopr"
+        ]):
+            positions["Soundbox recovery to be removed"] = idx
+
+    essential_columns = [
+        "Emp Code",
+        "Emp Name",
+        "Revised Payment",
+        "Previous FNF Processed",
+        "Total Payable Amount"
+    ]
+
+    found = sum(col in positions for col in essential_columns)
+
+    if found >= 4:
+        return positions
+
+    return None
+
+
+def build_record(row, positions, sheet_name):
+
+    try:
+
+        emp_code = normalize(row[positions["Emp Code"]])
+        emp_name = normalize(row[positions["Emp Name"]])
+
+        if not emp_code or not emp_name:
+            return None
+
+        return {
             "Emp Code": emp_code,
             "Emp Name": emp_name,
-            "Soundbox recovery to be removed": soundbox_recovery,
-            "Revised Payment": revised_payment,
-            "Previous FNF Processed": previous_fnf,
-            "Total Payable Amount": total_payable
+            "Soundbox recovery to be removed":
+                to_number_or_text(
+                    row[positions["Soundbox recovery to be removed"]]
+                ) if "Soundbox recovery to be removed" in positions else "",
+
+            "Revised Payment":
+                to_number_or_text(
+                    row[positions["Revised Payment"]]
+                ) if "Revised Payment" in positions else "",
+
+            "Previous FNF Processed":
+                to_number_or_text(
+                    row[positions["Previous FNF Processed"]]
+                ) if "Previous FNF Processed" in positions else "",
+
+            "Total Payable Amount":
+                to_number_or_text(
+                    row[positions["Total Payable Amount"]]
+                ) if "Total Payable Amount" in positions else "",
+
+            "Source Sheet": sheet_name
         }
-        st.session_state.records.append(record)
-        st.success(f"Record added successfully for {emp_name}")
 
-# =========================================
-# DISPLAY RECORDS + DOWNLOAD
-# =========================================
+    except:
+        return None
 
-if st.session_state.records:
-    st.markdown("### Current Employee Records")
-    df = pd.DataFrame(st.session_state.records)
-    st.dataframe(df, use_container_width=True, height=360)
 
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="Employee Data")
-    output.seek(0)
+def extract_sheet(df, sheet_name):
 
-    st.markdown("<br>", unsafe_allow_html=True)
+    rows = df.fillna("").values.tolist()
+
+    records = []
+
+    i = 0
+
+    while i < len(rows):
+
+        row = rows[i]
+
+        positions = detect_header_positions(row)
+
+        if positions:
+
+            j = i + 1
+
+            while j < len(rows):
+
+                next_row = rows[j]
+
+                if is_blank_row(next_row):
+                    break
+
+                if detect_header_positions(next_row):
+                    break
+
+                record = build_record(next_row, positions, sheet_name)
+
+                if record:
+                    records.append(record)
+
+                j += 1
+
+            i = j
+
+        else:
+            i += 1
+
+    return records
+
+
+def fallback_extract(df, sheet_name):
+
+    rows = df.fillna("").values.tolist()
+
+    records = []
+
+    for row in rows:
+
+        if len(row) < 6:
+            continue
+
+        cleaned = [normalize(x) for x in row]
+
+        row_text = " | ".join(cleaned).lower()
+
+        if any(keyword in row_text for keyword in [
+            "emp code",
+            "emp name",
+            "revised payment",
+            "previous fnf",
+            "total payable"
+        ]):
+            continue
+
+        emp_code = cleaned[0]
+        emp_name = cleaned[1]
+
+        if not emp_code or not emp_name:
+            continue
+
+        numeric_count = sum(
+            is_number_like(x)
+            for x in row[2:6]
+        )
+
+        if numeric_count < 2:
+            continue
+
+        records.append({
+            "Emp Code": emp_code,
+            "Emp Name": emp_name,
+            "Soundbox recovery to be removed":
+                to_number_or_text(row[2]),
+
+            "Revised Payment":
+                to_number_or_text(row[3]),
+
+            "Previous FNF Processed":
+                to_number_or_text(row[4]),
+
+            "Total Payable Amount":
+                to_number_or_text(row[5]),
+
+            "Source Sheet": sheet_name
+        })
+
+    return records
+
+
+def load_excel(uploaded_file):
+
+    extension = uploaded_file.name.lower().split(".")[-1]
+
+    engine = "pyxlsb" if extension == "xlsb" else "openpyxl"
+
+    return pd.read_excel(
+        uploaded_file,
+        sheet_name=None,
+        header=None,
+        engine=engine
+    )
+
+# =========================================================
+# UPLOAD SECTION
+# =========================================================
+
+st.markdown("""
+<div class="upload-card">
+
+<h4 style="margin-top:0; color:#0B5FA5;">
+Upload Excel File
+</h4>
+
+<p style="color:#5B7A99;">
+Supported formats: .xlsx, .xlsm, .xlsb
+</p>
+
+</div>
+""", unsafe_allow_html=True)
+
+uploaded_file = st.file_uploader(
+    "Choose Excel File",
+    type=["xlsx", "xlsm", "xlsb"],
+    label_visibility="collapsed"
+)
+
+st.markdown("""
+<div class="center-note">
+The uploaded workbook will be scanned and converted into employee-wise Excel files.
+</div>
+""", unsafe_allow_html=True)
+
+# =========================================================
+# PROCESS FILE
+# =========================================================
+
+if uploaded_file is not None:
+
+    try:
+        sheets = load_excel(uploaded_file)
+
+    except Exception as e:
+        st.error(f"Error reading file: {e}")
+        st.stop()
+
+    all_records = []
+
+    with st.spinner("Extracting employee records..."):
+
+        for sheet_name, df in sheets.items():
+
+            extracted = extract_sheet(df, sheet_name)
+
+            if not extracted:
+                extracted = fallback_extract(df, sheet_name)
+
+            all_records.extend(extracted)
+
+    if not all_records:
+        st.warning("No employee records found.")
+        st.stop()
+
+    result_df = pd.DataFrame(all_records)
+
+    result_df = result_df.drop_duplicates().reset_index(drop=True)
+
+    st.success(
+        f"Successfully extracted {len(result_df)} employee records."
+    )
+
+    st.markdown("### Preview")
+
+    st.dataframe(
+        result_df,
+        use_container_width=True,
+        height=400
+    )
+
+    # =====================================================
+    # CREATE ZIP FILE
+    # =====================================================
+
+    zip_buffer = BytesIO()
+
+    with zipfile.ZipFile(
+        zip_buffer,
+        "w",
+        zipfile.ZIP_DEFLATED
+    ) as zip_file:
+
+        for _, row in result_df.iterrows():
+
+            emp_code = str(row["Emp Code"]).strip()
+
+            employee_df = pd.DataFrame([{
+                "Emp Code": row["Emp Code"],
+                "Emp Name": row["Emp Name"],
+                "Soundbox recovery to be removed":
+                    row["Soundbox recovery to be removed"],
+                "Revised Payment":
+                    row["Revised Payment"],
+                "Previous FNF Processed":
+                    row["Previous FNF Processed"],
+                "Total Payable Amount":
+                    row["Total Payable Amount"]
+            }])
+
+            excel_buffer = BytesIO()
+
+            with pd.ExcelWriter(
+                excel_buffer,
+                engine="openpyxl"
+            ) as writer:
+
+                employee_df.to_excel(
+                    writer,
+                    index=False,
+                    sheet_name="Employee Data"
+                )
+
+            excel_buffer.seek(0)
+
+            zip_file.writestr(
+                f"{emp_code}.xlsx",
+                excel_buffer.getvalue()
+            )
+
+    zip_buffer.seek(0)
+
+    # =====================================================
+    # DOWNLOAD ZIP
+    # =====================================================
 
     st.download_button(
-        label="⬇ Download Excel File",
-        data=output,
-        file_name="employee_records.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        label="⬇ Download Employee ZIP File",
+        data=zip_buffer,
+        file_name="employee_excel_files.zip",
+        mime="application/zip"
     )
